@@ -1,0 +1,46 @@
+# Fork-only verification. Never part of a pull request.
+name: Verify (fork only)
+on:
+  push:
+    branches: ['verify/**']
+permissions:
+  contents: read
+jobs:
+  linux-ci-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - run: gofmt -l . | tee /tmp/fmt.out && [ ! -s /tmp/fmt.out ]
+      - run: go install github.com/charmbracelet/freeze@v0.2.2 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: freeze tests must run, not skip
+        run: |
+          go test ./internal/cli/ -run RenderCardToPNG -v -count=1 2>&1 | tee freeze-test.log; status=${PIPESTATUS[0]}
+          grep -E "^--- (PASS|FAIL|SKIP)" freeze-test.log
+          if grep -q -- "--- SKIP" freeze-test.log; then echo "freeze tests skipped"; exit 1; fi
+          exit $status
+      - run: go test ./...
+  windows-without-cat:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go install github.com/charmbracelet/freeze@v0.2.2
+      - name: freeze tests, PATH like a stock Windows machine (no cat.exe)
+        shell: pwsh
+        run: |
+          $env:Path = (($env:Path -split ';') | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'cat.exe')) }) -join ';'
+          $env:Path = "$(go env GOPATH)\bin;$env:Path"
+          "cat.exe on PATH: " + [bool](Get-Command cat.exe -ErrorAction SilentlyContinue)
+          "freeze on PATH: " + [bool](Get-Command freeze -ErrorAction SilentlyContinue)
+          go test ./internal/cli/ -run RenderCardToPNG -v -count=1 2>&1 | Tee-Object -FilePath freeze-test.log
+          $status = $LASTEXITCODE
+          Select-String -Path freeze-test.log -Pattern '^--- '
+          if (Select-String -Path freeze-test.log -Pattern '--- SKIP' -SimpleMatch -Quiet) { throw 'freeze tests skipped' }
+          exit $status
